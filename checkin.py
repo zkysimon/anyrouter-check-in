@@ -62,7 +62,7 @@ async def get_waf_cookies_with_playwright(
 		with tempfile.TemporaryDirectory() as temp_dir:
 			context = await p.chromium.launch_persistent_context(
 				user_data_dir=temp_dir,
-				headless=False,
+				headless=True,
 				user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36',
 				viewport={'width': 1920, 'height': 1080},
 				args=[
@@ -145,12 +145,18 @@ async def prepare_cookies(account_name: str, provider_config) -> dict | None:
 		return {}
 
 	login_url = f'{provider_config.domain}{provider_config.login_path}'
-	waf_cookies = await get_waf_cookies_with_playwright(account_name, login_url, provider_config.waf_cookie_names)
-	if not waf_cookies:
-		print(f'[FAILED] {account_name}: Unable to get WAF cookies')
-		return None
+	for attempt in range(1, 4):
+		waf_cookies = await get_waf_cookies_with_playwright(
+			account_name, login_url, provider_config.waf_cookie_names
+		)
+		if waf_cookies:
+			return waf_cookies
+		if attempt < 3:
+			print(f'[RETRY] {account_name}: WAF cookies attempt {attempt} failed, retrying in 5s...')
+			await asyncio.sleep(5)
 
-	return waf_cookies
+	print(f'[FAILED] {account_name}: Unable to get WAF cookies')
+	return None
 
 
 def login_with_password(client, account_name: str, provider_config, account: AccountConfig) -> dict | None:

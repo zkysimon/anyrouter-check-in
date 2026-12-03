@@ -151,7 +151,7 @@ class AccountConfig:
 		name = data.get('name', f'Account {index + 1}')
 
 		return cls(
-			username=str(data['username']),
+			username=str(data.get('username') or data.get('email')),
 			password=str(data['password']),
 			provider=provider,
 			name=name if name else None,
@@ -182,7 +182,7 @@ def load_accounts_config() -> list[AccountConfig] | None:
 				print(f'ERROR: Account {i + 1} configuration format is incorrect')
 				return None
 
-			if not account_dict.get('username') or not account_dict.get('password'):
+			if not (account_dict.get('username') or account_dict.get('email')) or not account_dict.get('password'):
 				if 'cookies' in account_dict:
 					print(
 						f'ERROR: Account {i + 1} uses cookies authentication, which is no longer supported. '
