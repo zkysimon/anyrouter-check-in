@@ -6,6 +6,24 @@ from typing import Literal
 import httpx
 
 
+class NotificationRejected(Exception):
+	"""A provider replied but did not accept the notification."""
+
+
+def _post_notification(url: str, data: dict, *, field: str | None = None, success=0) -> None:
+	with httpx.Client(timeout=30.0, follow_redirects=False) as client:
+		response = client.post(url, json=data)
+		response.raise_for_status()
+	if field is None:
+		return
+	try:
+		result = response.json()
+	except ValueError:
+		raise NotificationRejected('Invalid provider response') from None
+	if not isinstance(result, dict) or type(result.get(field)) is not type(success) or result[field] != success:
+		raise NotificationRejected('Notification not accepted')
+
+
 class NotificationKit:
 	def __init__(self):
 		self.email_user: str = os.getenv('EMAIL_USER', '')
@@ -42,33 +60,31 @@ class NotificationKit:
 		msg['Subject'] = title
 
 		smtp_server = self.smtp_server if self.smtp_server else f'smtp.{self.email_user.split("@")[1]}'
-		with smtplib.SMTP_SSL(smtp_server, 465) as server:
+		with smtplib.SMTP_SSL(smtp_server, 465, timeout=30) as server:
 			server.login(self.email_user, self.email_pass)
-			server.send_message(msg)
+			if server.send_message(msg):
+				raise NotificationRejected('Some recipients were refused')
 
 	def send_pushplus(self, title: str, content: str):
 		if not self.pushplus_token:
 			raise ValueError('PushPlus Token not configured')
 
 		data = {'token': self.pushplus_token, 'title': title, 'content': content, 'template': 'html'}
-		with httpx.Client(timeout=30.0) as client:
-			client.post('http://www.pushplus.plus/send', json=data)
+		_post_notification('https://www.pushplus.plus/send', data, field='code', success=200)
 
 	def send_serverPush(self, title: str, content: str):
 		if not self.server_push_key:
 			raise ValueError('Server Push key not configured')
 
 		data = {'title': title, 'desp': content}
-		with httpx.Client(timeout=30.0) as client:
-			client.post(f'https://sctapi.ftqq.com/{self.server_push_key}.send', json=data)
+		_post_notification(f'https://sctapi.ftqq.com/{self.server_push_key}.send', data, field='code')
 
 	def send_dingtalk(self, title: str, content: str):
 		if not self.dingding_webhook:
 			raise ValueError('DingTalk Webhook not configured')
 
 		data = {'msgtype': 'text', 'text': {'content': f'{title}\n{content}'}}
-		with httpx.Client(timeout=30.0) as client:
-			client.post(self.dingding_webhook, json=data)
+		_post_notification(self.dingding_webhook, data, field='errcode')
 
 	def send_feishu(self, title: str, content: str):
 		if not self.feishu_webhook:
@@ -81,16 +97,14 @@ class NotificationKit:
 				'header': {'template': 'blue', 'title': {'content': title, 'tag': 'plain_text'}},
 			},
 		}
-		with httpx.Client(timeout=30.0) as client:
-			client.post(self.feishu_webhook, json=data)
+		_post_notification(self.feishu_webhook, data, field='code')
 
 	def send_wecom(self, title: str, content: str):
 		if not self.weixin_webhook:
 			raise ValueError('WeChat Work Webhook not configured')
 
 		data = {'msgtype': 'text', 'text': {'content': f'{title}\n{content}'}}
-		with httpx.Client(timeout=30.0) as client:
-			client.post(self.weixin_webhook, json=data)
+		_post_notification(self.weixin_webhook, data, field='errcode')
 
 	def send_gotify(self, title: str, content: str):
 		if not self.gotify_url or not self.gotify_token:
@@ -105,8 +119,7 @@ class NotificationKit:
 		data = {'title': title, 'message': content, 'priority': priority}
 
 		url = f'{self.gotify_url}?token={self.gotify_token}'
-		with httpx.Client(timeout=30.0) as client:
-			client.post(url, json=data)
+		_post_notification(url, data)
 
 	def send_telegram(self, title: str, content: str):
 		if not self.telegram_bot_token or not self.telegram_chat_id:
@@ -115,8 +128,7 @@ class NotificationKit:
 		message = f'<b>{title}</b>\n\n{content}'
 		data = {'chat_id': self.telegram_chat_id, 'text': message, 'parse_mode': 'HTML'}
 		url = f'https://api.telegram.org/bot{self.telegram_bot_token}/sendMessage'
-		with httpx.Client(timeout=30.0) as client:
-			client.post(url, json=data)
+		_post_notification(url, data, field='ok', success=True)
 
 	def send_bark(self, title: str, content: str):
 		if not self.bark_key:
@@ -133,8 +145,7 @@ class NotificationKit:
 			'group': 'AnyRouter',
 		}
 
-		with httpx.Client(timeout=30.0) as client:
-			client.post(url, json=data)
+		_post_notification(url, data, field='code', success=200)
 
 	def push_message(self, title: str, content: str, msg_type: Literal['text', 'html'] = 'text'):
 		notifications = [
@@ -154,7 +165,12 @@ class NotificationKit:
 				func()
 				print(f'[{name}]: Message push successful!')
 			except Exception as e:
-				print(f'[{name}]: Message push failed! Reason: {str(e)}')
+				# Exceptions may contain the full webhook URL with an API key.
+				if isinstance(e, httpx.HTTPStatusError):
+					reason = f'HTTP {e.response.status_code}'
+				else:
+					reason = type(e).__name__
+				print(f'[{name}]: Message push failed! Reason: {reason}')
 
 
 notify = NotificationKit()
